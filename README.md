@@ -24,3 +24,8 @@ SQL (SQLite), Excel, Power BI
 
 ## Data
 Olist Brazilian E-Commerce dataset: https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce
+
+## Files
+- `sql/olist_queries.sql`: all SQL queries with results
+- `insight_memo.pdf`: one-page memo
+- `dashboard.png`: dashboard screenshot
