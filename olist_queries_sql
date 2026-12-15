@@ -1,0 +1,153 @@
+-- Olist Delivery Delay & Revenue Exposure Analysis (SQLite)
+-- Defination: An order is late if its delivery date is after the estimated delivery date.
+-- Revenue = item price, excluding freight. Prices are in Brazilian reais (R$).
+
+-- Q1: What happened to all the orders?
+-- Result: 96,478 delivered, 1,107 shipped, 625 canceled, 609 unavailable, plus a few others
+SELECT order_status, COUNT(*) AS total_orders
+FROM orders
+GROUP BY order_status
+ORDER BY total_orders DESC;
+
+-- Q2: How many delivered orders were late?
+-- Result: 96,470 delivered, 6,534 late (6.8%)
+SELECT COUNT(*) AS delivered_orders,
+  SUM(CASE WHEN date(order_delivered_customer_date) > date(order_estimated_delivery_date)
+           THEN 1 ELSE 0 END) AS late_orders
+FROM orders
+WHERE order_status = 'delivered'
+  AND order_delivered_customer_date <> '';
+
+-- Q3: Which states have the highest delay rate?
+-- Result: AL 21.4%, MA 17.4%, SE 15.2% highest; RJ 12.1% with 1,495 late orders
+SELECT c.customer_state, COUNT(*) AS delivered_orders,
+  SUM(CASE WHEN date(o.order_delivered_customer_date) > date(o.order_estimated_delivery_date)
+           THEN 1 ELSE 0 END) AS late_orders,
+  ROUND(100.0 * SUM(CASE WHEN date(o.order_delivered_customer_date) > date(o.order_estimated_delivery_date)
+           THEN 1 ELSE 0 END) / COUNT(*), 1) AS delay_rate
+FROM orders o
+JOIN customers c ON o.customer_id = c.customer_id
+WHERE o.order_status = 'delivered'
+  AND o.order_delivered_customer_date <> ''
+GROUP BY c.customer_state
+ORDER BY delay_rate DESC;
+
+-- Q4: How much revenue is exposed to delays?
+-- Result: 6,534 late orders, R$ 985,924.34
+SELECT COUNT(DISTINCT o.order_id) AS late_orders,
+  ROUND(SUM(i.price), 2) AS late_revenue
+FROM orders o
+JOIN order_items i ON o.order_id = i.order_id
+WHERE o.order_status = 'delivered'
+  AND o.order_delivered_customer_date <> ''
+  AND date(o.order_delivered_customer_date) > date(o.order_estimated_delivery_date);
+
+-- Q5: Which sellers have the most late revenue?
+-- Result: top seller 4869f7a5... (118 late orders, R$ 24,509); top 10 hold about 15% of late revenue
+SELECT i.seller_id,
+  COUNT(DISTINCT o.order_id) AS late_orders,
+  ROUND(SUM(i.price), 2) AS late_revenue
+FROM orders o
+JOIN order_items i ON o.order_id = i.order_id
+WHERE o.order_status = 'delivered'
+  AND o.order_delivered_customer_date <> ''
+  AND date(o.order_delivered_customer_date) > date(o.order_estimated_delivery_date)
+GROUP BY i.seller_id
+ORDER BY late_revenue DESC
+LIMIT 10;
+
+-- Q6: Whose Fault is the delay?
+-- Result: Met deadline 4,719 orders (R$ 661,391); Missed deadline 1,814 orders (R$ 324,355) means most seller were not responsible directly
+SELECT
+  CASE
+    WHEN o.order_delivered_carrier_date > i.shipping_limit_date THEN 'Missed deadline'
+    ELSE 'Met deadline'
+  END AS seller_status,
+  COUNT(DISTINCT o.order_id) AS late_orders,
+  ROUND(SUM(i.price), 2) AS late_revenue
+FROM orders o
+JOIN order_items i ON o.order_id = i.order_id
+WHERE o.order_status = 'delivered'
+  AND o.order_delivered_customer_date <> ''
+  AND o.order_delivered_carrier_date <> ''
+  AND date(o.order_delivered_customer_date) > date(o.order_estimated_delivery_date)
+GROUP BY seller_status
+ORDER BY late_revenue DESC;
+  
+-- Q7: Monthly delay trend
+-- Result: peaks in 2017-11 (12.4%), 2018-02 (14.1%) and 2018-03 (19.0%)
+SELECT
+  strftime('%Y-%m', order_purchase_timestamp) AS order_month,
+  COUNT(*) AS delivered_orders,
+  SUM(CASE WHEN date(order_delivered_customer_date) > date(order_estimated_delivery_date)
+           THEN 1 ELSE 0 END) AS late_orders,
+  ROUND(100.0 * SUM(CASE WHEN date(order_delivered_customer_date) > date(order_estimated_delivery_date)
+           THEN 1 ELSE 0 END) / COUNT(*), 1) AS delay_rate
+FROM orders
+WHERE order_status = 'delivered'
+  AND order_delivered_customer_date <> ''
+GROUP BY order_month
+ORDER BY order_month;
+
+-- Q8: Delays by product category
+-- Result: category delay rates (5.4% to 8.0% in the top 10) sit close to the 6.8% average
+SELECT
+  t.product_category_name_english AS category,
+  COUNT(DISTINCT o.order_id) AS delivered_orders,
+  COUNT(DISTINCT CASE WHEN date(o.order_delivered_customer_date) > date(o.order_estimated_delivery_date)
+                      THEN o.order_id END) AS late_orders,
+  CONCAT(ROUND(100.0 * COUNT(DISTINCT CASE WHEN date(o.order_delivered_customer_date) > date(o.order_estimated_delivery_date)
+                      THEN o.order_id END) / COUNT(DISTINCT o.order_id), 1),'%') AS delay_rate,
+  ROUND(SUM(CASE WHEN date(o.order_delivered_customer_date) > date(o.order_estimated_delivery_date)
+                 THEN i.price ELSE 0 END), 2) AS late_revenue
+FROM orders o
+JOIN order_items i ON o.order_id = i.order_id
+JOIN products p ON i.product_id = p.product_id
+JOIN product_category_name t ON p.product_category_name = t.product_category_name
+WHERE o.order_status = 'delivered'
+  AND o.order_delivered_customer_date <> ''
+GROUP BY category
+ORDER BY late_revenue DESC
+LIMIT 10;
+
+-- Q8b: Review scores, late vs on-time orders
+-- Result: Late 2.27 stars (6,409 reviews), On time 4.29 stars (89,944 reviews)
+SELECT CASE WHEN date(o.order_delivered_customer_date) > date(o.order_estimated_delivery_date) THEN 'Late' ELSE 'On Time' END AS delivery_status,
+COUNT(r.review_score) AS reviews,
+ROUND(avg(r.review_score),2) AS avg_score
+FROM orders o JOIN order_reviews r ON
+o.order_id = r.order_id 
+WHERE o.order_status = 'delivered'
+AND o.order_delivered_customer_date IS NOT NULL
+AND o.order_delivered_customer_date != " "
+GROUP BY delivery_status
+
+-- Q9: Clean table for Power BI (one row per order item, 110,189 rows)
+-- Speeds up the review lookup below
+CREATE INDEX idx_reviews_order ON order_reviews(order_id);
+
+CREATE VIEW olist_clean AS
+SELECT
+  o.order_id,
+  date(o.order_purchase_timestamp) AS order_date,
+  c.customer_state,
+  i.seller_id,
+  t.product_category_name_english AS category,
+  i.price,
+  CASE WHEN date(o.order_delivered_customer_date) > date(o.order_estimated_delivery_date)
+       THEN 1 ELSE 0 END AS is_late,
+  CASE
+    WHEN o.order_delivered_carrier_date IS NULL OR o.order_delivered_carrier_date = '' THEN 'Unknown'
+    WHEN o.order_delivered_carrier_date > i.shipping_limit_date THEN 'Missed deadline'
+    ELSE 'Met deadline'
+  END AS seller_status,
+  (SELECT AVG(r.review_score) FROM order_reviews r
+   WHERE r.order_id = o.order_id) AS review_score
+FROM orders o
+JOIN order_items i ON o.order_id = i.order_id
+JOIN customers c ON o.customer_id = c.customer_id
+LEFT JOIN products p ON i.product_id = p.product_id
+LEFT JOIN product_category_name t ON p.product_category_name = t.product_category_name
+WHERE o.order_status = 'delivered'
+  AND o.order_delivered_customer_date <> ''
+  AND o.order_delivered_customer_date <> '';
